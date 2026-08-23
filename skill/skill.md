@@ -268,6 +268,9 @@ curl -sk -o /dev/null -w "%{http_code}\n" https://域名/
 - **ant.ptrel.asia**（Antigravity 2 API）：A 记录 47.98.244.173 + acme 证书 + nginx 443→58045→frp→本机8045
 - **ddns.ptrel.cc.cd**：DDNS AAAA + 通配符证书 + nginx 443→5080
 - **dsh.ptrel.cc.cd**：A 记录 47.98.244.173 + nginx 443→53080→frp→本机3080
+- **resume.ptrel.cc.cd**（ResumeCraft，2026-08-23 接入）：frp `resumecraft5015`(5015→55016)，DNS 已配（resume-aaaa+resume-a），目标 A→47.98.244.173 走 cc.cd 稳定链路（需 acme 单独签发 resume 证书）
+
+> ⚠️ **`*.ptrel.asia`（阿里云托管、需备案）已弃用**：ResumeCraft 等新服务统一走 `*.ptrel.cc.cd`（dnshe 免备案）体系。完整 ResumeCraft 域名实施见其 `skill/skill.md`「公网域名访问配置」。
 
 ### ⚠️ ant2api 区域限制修复记录（2026-08-15）
 - **现象**：ant2api 调用返回 `400 User location is not supported for the API use`（FAILED_PRECONDITION）
