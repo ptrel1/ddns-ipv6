@@ -51,6 +51,28 @@ def start_webui(config: dict) -> None:
         log(f"[ERROR] WebUI 启动失败: {e}")
 
 
+def _dedup_domains(domains: list) -> list:
+    """按 record_name（大小写不敏感）去重，防止重复配置导致反复创建/紊乱。
+
+    2026-08-23 事故根因：env.toml 曾同时有 `napcat-Hilda` 与 `napcat-hilda`
+    （仅大小写不同），守护进程对找不到 dnshe 记录的大写变体反复创建，
+    刷爆 dnshe 写限流并制造脏数据。此函数保留每个 record_name 的第一个，
+    其余禁用（enabled=false）并告警，避免重复配置再次引发反复创建。
+    """
+    seen: set[tuple[str, str]] = set()
+    result: list = []
+    for d in domains:
+        # 去重基准 = 域名(小写) + 记录类型；同名不同 type（如 AAAA vs A）是正常的，不误删
+        key = (d.get("record_name", "").lower(), d.get("record_type", ""))
+        if key in seen:
+            log(f"[WARN] 检测到重复域名配置: {d.get('record_name')} type={d.get('record_type')}（重名同类型），已自动禁用该重复项，请清理 env.toml")
+            d["enabled"] = False
+        else:
+            seen.add(key)
+        result.append(d)
+    return result
+
+
 def main() -> None:
     """主循环（双循环架构：快速检测 + 全量同步）"""
     log("=" * 50)
@@ -58,7 +80,7 @@ def main() -> None:
 
     config = load_config()
     daemon_cfg = config.get("daemon", {})
-    domains = config.get("domains", [])
+    domains = _dedup_domains(config.get("domains", []))
 
     # 在子线程中启动 WebUI
     webui_thread = threading.Thread(target=start_webui, args=(config,), daemon=True)
@@ -108,7 +130,7 @@ def main() -> None:
         try:
             # 热加载配置
             config = load_config()
-            domains = config.get("domains", [])
+            domains = _dedup_domains(config.get("domains", []))
             daemon_cfg = config.get("daemon", {})
             full_check_interval = daemon_cfg.get("check_interval", 300)
             fast_check_interval = daemon_cfg.get("fast_check_interval", 10)

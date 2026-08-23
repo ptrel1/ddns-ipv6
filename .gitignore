@@ -28,3 +28,7 @@ skill/secret.md
 # IDE
 .vscode/
 .idea/
+
+# env.toml 备份（含凭据，禁止提交）
+config/env.toml.bak*
+config/env.toml.*
