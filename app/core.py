@@ -290,6 +290,9 @@ def api_request(
     headers = {
         "X-API-Key": api_key,
         "X-API-Secret": api_secret,
+        # ⚠️ 必须带 User-Agent：dnshe 前置 WAF 会拦 Python-urllib 默认 UA
+        #    （实测 HTTP 403 + "error code: 1010"）；curl UA 正常 200。
+        "User-Agent": "curl/8.5.0",
     }
 
     data = None
@@ -448,11 +451,12 @@ def create_record(config: dict, domain_cfg: dict, ipv6: str) -> dict | None:
         body=body,
     )
 
+    rtype = domain_cfg.get("record_type", "AAAA")
     if resp is None:
-        log("[ERROR] 创建 AAAA 记录失败")
+        log(f"[ERROR] 创建 {rtype} 记录失败")
         return None
 
-    log(f"[INFO] 创建 AAAA 记录成功: {ipv6} (id={resp.get('id')})")
+    log(f"[INFO] 创建 {rtype} 记录成功: {ipv6} (id={resp.get('id')})")
     return resp
 
 
@@ -474,11 +478,12 @@ def update_record(config: dict, domain_cfg: dict, record_id: int, ipv6: str) -> 
         body=body,
     )
 
+    rtype = domain_cfg.get("record_type", "AAAA")
     if resp is None:
-        log("[ERROR] 更新 AAAA 记录失败")
+        log(f"[ERROR] 更新 {rtype} 记录失败")
         return False
 
-    log(f"[INFO] 更新 AAAA 记录成功: {ipv6}")
+    log(f"[INFO] 更新 {rtype} 记录成功: {ipv6}")
     return True
 
 

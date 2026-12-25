@@ -443,6 +443,14 @@ grep "2026-05-24" /main/log/app/ddns-ipv6.log
 - **全量同步循环**：300s 间隔，遍历所有 enabled 域名，dnshe API 查询/创建/更新（先删后建），自动清理 name 重复拼接的脏数据
 - 双循环协同：快速检测保响应速度，全量同步保最终一致性
 
+## ⚠️ dnshe API 403（2026-12-25）：Python-urllib UA 被 WAF 拦
+
+- 现象：守护日志刷 `[ERROR] API HTTP 错误 403: Forbidden`，全量检测 28 域名全 error（「查询 DNS 记录失败」）。
+- 根因：dnshe 前置 WAF 把 `User-Agent: Python-urllib/3.x` 判为机器人 → `403 error code: 1010`；同参数换 `curl` UA → 200。
+- 修复：`app/core.py:api_request()` 的 headers 加 `"User-Agent": "curl/8.5.0"`。
+- 验证：`api_request(config,"dns_records","list",{"subdomain_id":404037})` 返回 success；重启 daemon 后 403 消失（仍有偶发 `API 请求异常: read timed out` / `handshake operation timed out`，可重试）。
+- 另：`create_record` / `update_record` 的日志文案原写死 "AAAA"，已改为按 `record_type` 输出（A 记录也显示 AAAA 会误导）。
+
 ## 已知问题（2026-08-15 已修复）
 - ~~守护进程日志持续出现 `API HTTP 错误 400: Bad Request` + `创建 AAAA 记录失败`~~
 - ✅ **已定位并修复**：根因是 `napcat_na` / `napcat_Hilda` / `napcat_hilda` 三个域名带下划线，dnshe 的 A/AAAA 记录名不允许下划线 → 每轮创建必 400。已重命名为 `napcat-na` / `napcat-Hilda` / `napcat-hilda`（连字符），创建成功。
