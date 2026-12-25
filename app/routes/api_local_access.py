@@ -33,7 +33,7 @@ async def get_local_access(request: Request):
     require_auth(request, _get_config(request))
     config = _reload_config(request)
     cfg = get_local_access_config(config)
-    domains = all_domains(cfg["services"])
+    domains = all_domains(cfg["services"], cfg["hosts_only"])
     return {
         "enabled": cfg["enabled"],
         "check_interval": cfg["check_interval"],
@@ -42,6 +42,7 @@ async def get_local_access(request: Request):
         "nginx_conf": cfg["nginx_conf"],
         "nginx_reload": cfg["nginx_reload"],
         "services": cfg["services"],
+        "hosts_only": cfg["hosts_only"],
         "last": get_snapshot(),
         "hosts_block": render_hosts_block(domains),
         "nginx_conf_text": render_nginx(cfg, cfg["services"]),

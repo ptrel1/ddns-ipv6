@@ -88,6 +88,27 @@ def get_local_access_config(config: dict) -> dict:
             "key": str(s.get("key") or "").strip(),
         })
 
+    # hosts_only（v2.5.1）：只把域名写进 hosts 区块（指向 127.0.0.1），不生成 nginx server。
+    # 用于「本机 nginx 已有该域名站点」的场景——再生成 server 会 server_name 冲突。
+    raw_hosts_only = cfg.get("hosts_only", []) or []
+    hosts_only = []
+    for entry in raw_hosts_only:
+        if isinstance(entry, str):
+            raw_domains = [entry]
+        elif isinstance(entry, dict):
+            raw_domains = entry.get("domains", []) or []
+            if isinstance(raw_domains, str):
+                raw_domains = [raw_domains]
+        else:
+            continue
+        domains = []
+        for d in raw_domains:
+            d = str(d).strip().rstrip(".").lower()
+            if d and d not in domains:
+                domains.append(d)
+        if domains:
+            hosts_only.append({"domains": domains})
+
     try:
         check_interval = int(cfg.get("check_interval", 30))
     except (TypeError, ValueError):
@@ -103,14 +124,15 @@ def get_local_access_config(config: dict) -> dict:
         "nginx_reload": bool(cfg.get("nginx_reload", True)),
         "forwarded_for": str(cfg.get("forwarded_for") or "127.0.0.1").strip() or "127.0.0.1",
         "services": services,
+        "hosts_only": hosts_only,
     }
 
 
-def all_domains(services: list) -> list:
-    """按配置顺序展平所有域名并去重。"""
+def all_domains(services: list, hosts_only: list | None = None) -> list:
+    """按配置顺序展平所有域名并去重（services + hosts_only）。"""
     domains = []
-    for svc in services or []:
-        for d in svc.get("domains", []):
+    for group in list(services or []) + list(hosts_only or []):
+        for d in group.get("domains", []):
             if d not in domains:
                 domains.append(d)
     return domains
@@ -310,7 +332,8 @@ def apply(config: dict) -> dict:
     conf = get_local_access_config(config)
     enabled = conf["enabled"]
     services = conf["services"]
-    domains = all_domains(services)
+    hosts_only = conf["hosts_only"]
+    domains = all_domains(services, hosts_only)
     hosts_file = conf["hosts_file"]
     nginx_conf = conf["nginx_conf"]
 
@@ -327,13 +350,14 @@ def apply(config: dict) -> dict:
         "error": None,
         "domains": domains,
         "services": services,
+        "hosts_only": hosts_only,
     }
 
     try:
         # ---------- 0. 启用前预检：证书缺失就不动任何文件 ----------
         if enabled:
-            if not services:
-                raise RuntimeError("已启用但未配置 [[local_access.services]]")
+            if not services and not hosts_only:
+                raise RuntimeError("已启用但未配置 [[local_access.services]] 或 [[local_access.hosts_only]]")
             missing = []
             for svc in services:
                 for path in (svc["cert"], svc["key"]):
@@ -367,11 +391,12 @@ def apply(config: dict) -> dict:
 
         # ---------- 2. nginx 生成文件 ----------
         action = None  # "write" | "delete" | None
-        if enabled:
+        if enabled and services:
             desired_nginx = render_nginx(conf, services)
             if cur_nginx != desired_nginx:
                 action = "write"
         else:
+            # 关闭，或只剩 hosts_only（无本站 nginx 站点）→ 不该存在生成文件
             if cur_nginx is not None:
                 action = "delete"
 
@@ -505,7 +530,10 @@ def apply(config: dict) -> dict:
                 f"reloaded={status['reloaded']}"
             )
         elif enabled:
-            log(f"[LOCAL] 状态正常（已启用）: {len(domains)} 个域名直连 127.0.0.1，{len(services)} 个本地 nginx 站点，无变化")
+            log(
+                f"[LOCAL] 状态正常（已启用）: {len(domains)} 个域名直连 127.0.0.1，"
+                f"{len(services)} 个本地 nginx 站点，{len(hosts_only)} 组 hosts_only，无变化"
+            )
         else:
             log("[LOCAL] 状态正常（已关闭）: 未托管 hosts 区块与 nginx 生成文件")
 
@@ -522,4 +550,5 @@ def get_snapshot() -> dict:
         snap = dict(_SNAPSHOT)
         snap["domains"] = list(snap.get("domains") or [])
         snap["services"] = list(snap.get("services") or [])
+        snap["hosts_only"] = list(snap.get("hosts_only") or [])
         return snap

@@ -140,6 +140,11 @@ def save_config(config: dict) -> None:
             lines.append(f'upstream = "{_escape_toml_string(str(s.get("upstream", "")))}"')
             lines.append(f'cert = "{_escape_toml_string(str(s.get("cert", "")))}"')
             lines.append(f'key = "{_escape_toml_string(str(s.get("key", "")))}"')
+        # hosts_only（v2.5.1）：只写 hosts 区块、不生成 nginx server（本机已有站点的域名）
+        for h in la.get("hosts_only", []) or []:
+            doms = ", ".join(f'"{_escape_toml_string(str(d))}"' for d in (h.get("domains", []) or []))
+            lines.append("\n[[local_access.hosts_only]]")
+            lines.append(f"domains = [{doms}]")
 
     lines.append("")  # 末尾空行
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:

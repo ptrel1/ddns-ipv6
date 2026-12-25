@@ -501,6 +501,32 @@ key = "/etc/nginx/ssl/mai.key"
 
 2. `/etc/nginx/conf.d/ddns-local.conf`（整份自动生成，含唯一一处 `map $http_upgrade $connection_upgrade`；443 TLS 反代 + 80 → 301；`client_max_body_size 50m`、`proxy_read/send_timeout 86400s`、`proxy_buffering off`、**不带 http2**）
 
+### hosts_only（v2.5.1）：本机 nginx 已有站点的域名只补 hosts
+
+⚠️ 这类域名**不能再生成 server 块**（会和本机已有站点 `server_name` 冲突）。所以有第二组配置：
+
+```toml
+[[local_access.hosts_only]]
+domains = ["git.ptrel.cc.cd", "ddns.ptrel.cc.cd", "maiapi1.ptrel.cc.cd", "1panel.ptrel.cc.cd", ...]
+```
+
+- 只写进 `/etc/hosts` 标记区块（→127.0.0.1），nginx 生成文件只由 `[[local_access.services]]` 决定
+- 只剩 hosts_only（没有任何 services）时 apply 会删除旧的 `ddns-local.conf`（不写只有 map 的空文件）
+- 当前 12 个：1panel / ant / api / ddns / git / maiapi / maiapi1 / maiapi2 / maistudy / mcphub / mcphub1 / sup（均 `.ptrel.cc.cd`）
+
+### 证书（2026-12-25 处理）
+
+- 本机这 12 个站点的 `ssl_certificate` 原指向 `/etc/nginx/ssl/ptrel_fullchain.crt` —— **2026-11-19 已过期**、SAN 只有 5 个名字 → 已重新分配：
+  - `ddns-webui.conf` → `ddns_ptrel_cc_cd_fullchain.crt`（LE，2027-01-24）
+  - `maiapi.conf` / `maiapi.ptrel.cc.cd.conf` / `maiapi1` / `maiapi2` → `maiapi_multi_cc_cd_fullchain.crt`（LE，2027-01-18，SAN 含 cem/maiapi/maiapi1/maiapi2/postsup）
+  - `git.ptrel.cc.cd.conf` → `git_ptrel_cc_cd_fullchain.crt`（LE，2027-02-15）＋反代改 `https://127.0.0.1:3103` + `proxy_ssl_verify off`（gitea 自身 PROTOCOL=https，用 http 反代会 400）
+  - 其余 7 个（1panel/ant/api/maistudy/mcphub/mcphub1/sup）→ `mai.crt`（自签，SAN `*.ptrel.cc.cd`；**全局无有效证书，之前经中转机也是错的证书**）
+  - `[local_access.services]` 里 `dsh.ptrel.cc.cd` / `dsh2.ptrel.cc.cd` → `dsh_ptrel_cc_cd_fullchain.crt` / `dsh2_ptrel_cc_cd_fullchain.crt`（LE，2027-01-18 / 2027-03-25）
+  - 上述 LE 证书都从 中转机 `/etc/nginx/ssl/` 拷到本机（acme 续期在 中转机，**本机副本不会自动更新**）
+- ⚠️ `/etc/hosts` 原有手工条目 `47.98.244.173 git.ptrel.cc.cd` 会先命中（文件顺序在前）→ 已删（备份 `/etc/hosts.bak-20261225-gitline`）
+- ⚠️ 改完 nginx 配置要 `nginx -s reload` 才生效（只 `nginx -t` 不够）
+- ⚠️ `nsswitch.conf` 是 `resolve … files` → 改 hosts 后 `resolvectl flush-caches` 或用 `getent ahostsv4` 验证
+
 ### 健壮性
 
 - 幂等：内容没变不写盘、不 reload
@@ -521,6 +547,7 @@ key = "/etc/nginx/ssl/mai.key"
 4. `*.ptrel.de5.net` 证书拷自中转机（`/etc/nginx/ssl/ptrel_de5_net_fullchain.crt|.key`，2027-02-15 到期，**不自动续期**）；`[certs]` 目前没监控它俩。
 
 ## ds 说
+- 2026-12-25 (v2.5.1 hosts_only + 证书): 新增 [[local_access.hosts_only]]（本机已有 nginx 站点的域名只写 hosts→127.0.0.1，不生成 server 防 server_name 冲突）；把 12 个站点的过期证书 ptrel_fullchain.crt(2026-11-19) 换成 LE（ddns/maiapi* 多域名/git）或 mai.crt 自签；git 反代改 https+proxy_ssl_verify off；删 hosts 里旧的 47.98.244.173 git.ptrel.cc.cd 手工行；nginx 要 reload。
 - 2026-12-25 (v2.5 本机直连 local_access): 新增 app/local_access.py + app/routes/api_local_access.py；daemon 主循环 30s apply。写 /etc/hosts 标记区块 + /etc/nginx/conf.d/ddns-local.conf（map connection_upgrade + 5 个 443 server），幂等、nginx -t 失败回滚、enabled=false 清理。⚠️点：forwarded_for 必须用 LAN IP（192.168.31.133）不能用 127.0.0.1（postapi 会话 IP 指纹）；nsswitch resolve 在 files 前导致切换后 TTL 内看到旧 IP；save_config() 重写 env.toml 会丢注释（已补 [certs]/[local_access] 序列化防丢段）。
 - 2026-08-27 (v2.3 证书监控): app/certs.py 设计取舍——①用内置 DER 解码而非 ssl._ssl._test_decode_cert（私有 API + 需落临时文件）；②握手不校验链（CERT_NONE），自签服务也纳入监控；③告警按天去重存 _ALERT_DATE_MAP（进程级，重启后首轮会重新告警一次，可接受）；④certs 检查独立计时挂主循环，异常只 log 不抛，绝不影响 DNS 主流程。⑤issuer 字段现返回 None（CERT_NONE 下 getpeercert() 为空 dict，属预期；前端显示 '-'）。首轮实测 14 目标全绿，最紧 78 天(.asia 系+cv)。新增域名上证书后记得在 [certs].targets 补一行。
 - 2026-08-15 (maiapi1 删 AAAA): 用户 Mac 访问 maiapi1.ptrel.cc.cd ERR_CONNECTION_CLOSED（IPv6 直连路径问题，请求未达服务器但 maiapi2 正常）。已删 dnshe AAAA 记录 + ddns `maiapi1-aaaa` 配置，强制走阿里云 IPv4。权威/8.8.8.8 确认无 AAAA。maiapi2 保留双栈。
