@@ -82,6 +82,13 @@ def save_config(config: dict) -> None:
     lines.append("\n[network]")
     lines.append(f'interface = "{_escape_toml_string(network.get("interface", ""))}"')
 
+    # [[parent_domains]] 父域名同步备份（v2.4）：须在 [[domains]] 之前序列化
+    for pd in config.get("parent_domains", []):
+        lines.append("\n[[parent_domains]]")
+        lines.append(f'suffix = "{_escape_toml_string(pd.get("suffix", ""))}"')
+        lines.append(f"subdomain_id = {pd.get('subdomain_id', 0)}")
+        lines.append(f"enabled = {str(pd.get('enabled', True)).lower()}")
+
     # [[domains]]
     for domain in config.get("domains", []):
         lines.append("\n[[domains]]")
@@ -95,6 +102,44 @@ def save_config(config: dict) -> None:
         lines.append(f"enabled = {str(domain.get('enabled', True)).lower()}")
         if "check_interval" in domain:
             lines.append(f"check_interval = {domain['check_interval']}")
+
+    # [certs] 证书到期监控（v2.3）：save_config 全量重写时必须保留，否则 WebUI 改任意配置会丢段
+    certs = config.get("certs")
+    if isinstance(certs, dict):
+        lines.append("\n# ===== [certs] 证书到期监控（v2.3）=====")
+        lines.append("[certs]")
+        lines.append(f"enabled = {str(bool(certs.get('enabled', False))).lower()}")
+        lines.append(f"warn_days = {int(certs.get('warn_days', 14))}")
+        lines.append(f"check_interval = {int(certs.get('check_interval', 600))}")
+        lines.append(f"timeout = {certs.get('timeout', 8)}")
+        for t in certs.get("targets", []) or []:
+            lines.append("\n[[certs.targets]]")
+            lines.append(f'name = "{_escape_toml_string(str(t.get("name", "")))}"')
+            if t.get("host"):
+                lines.append(f'host = "{_escape_toml_string(str(t["host"]))}"')
+            if t.get("port") is not None:
+                lines.append(f"port = {int(t['port'])}")
+            if t.get("sni"):
+                lines.append(f'sni = "{_escape_toml_string(str(t["sni"]))}"')
+
+    # [local_access] 本机直连（v2.5）：WebUI 切换开关走 save_config，必须能完整写回
+    la = config.get("local_access")
+    if isinstance(la, dict):
+        lines.append("\n# ===== [local_access] 本机直连（v2.5）=====")
+        lines.append("[local_access]")
+        lines.append(f"enabled = {str(bool(la.get('enabled', False))).lower()}")
+        lines.append(f"check_interval = {int(la.get('check_interval', 30))}")
+        lines.append(f'hosts_file = "{_escape_toml_string(str(la.get("hosts_file", "/etc/hosts")))}"')
+        lines.append(f'nginx_conf = "{_escape_toml_string(str(la.get("nginx_conf", "/etc/nginx/conf.d/ddns-local.conf")))}"')
+        lines.append(f"nginx_reload = {str(bool(la.get('nginx_reload', True))).lower()}")
+        lines.append(f'forwarded_for = "{_escape_toml_string(str(la.get("forwarded_for", "127.0.0.1")))}"')
+        for s in la.get("services", []) or []:
+            doms = ", ".join(f'"{_escape_toml_string(str(d))}"' for d in (s.get("domains", []) or []))
+            lines.append("\n[[local_access.services]]")
+            lines.append(f"domains = [{doms}]")
+            lines.append(f'upstream = "{_escape_toml_string(str(s.get("upstream", "")))}"')
+            lines.append(f'cert = "{_escape_toml_string(str(s.get("cert", "")))}"')
+            lines.append(f'key = "{_escape_toml_string(str(s.get("key", "")))}"')
 
     lines.append("")  # 末尾空行
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
@@ -289,6 +334,49 @@ def get_full_record_name(domain_cfg: dict) -> str:
     避免 dnshe 自动拼接时出现重复域名（如 maiapi.ptrel.cc.cd.ptrel.cc.cd）。
     """
     return domain_cfg["record_name"]
+
+
+def expand_domains(config: dict) -> list[dict]:
+    """父域名展开层：将 [[domains]] × [[parent_domains]] 展开为待同步记录列表（v2.4）
+
+    设计意图：子域名前缀只配置一份，运行时对每个启用的父域名生成一份实际记录配置，
+    实现「同一组子域名在多个父域名下并行同步（双写备份）」。典型场景：旧父域名
+    （如 ptrel.cc.cd）被运营商封但仍可解析，新父域名（如 ptrel.de5.net）作为备份，
+    两边同时维护，旧域名恢复/彻底失效时可随时切换。
+
+    边界条件：
+    - 仅展开 dnshe provider（缺省）的域名；aliyun 等其他 provider 原样透传
+    - 无 [[parent_domains]] 配置时原样返回，完全向下兼容旧行为
+    - 展开 id 变为 "<id>@<suffix>"，避免 daemon 状态表/日志把不同父域名同名记录混同
+    - 前缀取旧 record_name 的第一段；record_name 原始完整 FQDN 保留在 base_record_name
+    - 父域名自身 enabled=false 时该父域名整体跳过（旧域名退役只需改这一处）
+    """
+    parents = [p for p in config.get("parent_domains", []) if p.get("enabled", True)]
+    domains = config.get("domains", [])
+    if not parents:
+        return domains
+    result: list[dict] = []
+    for d in domains:
+        if d.get("provider", "dnshe") != "dnshe":
+            result.append(d)
+            continue
+        prefix = d.get("record_name", "").split(".")[0]
+        if not prefix:
+            result.append(d)
+            continue
+        for p in parents:
+            suffix = str(p.get("suffix", "")).strip().strip(".")
+            if not suffix:
+                continue
+            nd = dict(d)
+            nd["base_record_name"] = d.get("record_name", "")
+            nd["record_name"] = f"{prefix}.{suffix}"
+            nd["subdomain_id"] = p.get("subdomain_id", 0)
+            nd["parent_suffix"] = suffix
+            nd["base_id"] = d.get("id", "")
+            nd["id"] = f"{d.get('id', '')}@{suffix}"
+            result.append(nd)
+    return result
 
 
 def get_current_record(config: dict, domain_cfg: dict) -> dict | None:

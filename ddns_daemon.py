@@ -14,7 +14,7 @@ import threading
 # 确保项目根目录在 path 中
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app.core import load_config, check_and_update_domain, log, get_ipv6_address, get_ipv4_address
+from app.core import load_config, check_and_update_domain, log, get_ipv6_address, get_ipv4_address, expand_domains
 from app.models import add_log, upsert_domain_status
 
 
@@ -80,7 +80,8 @@ def main() -> None:
 
     config = load_config()
     daemon_cfg = config.get("daemon", {})
-    domains = _dedup_domains(config.get("domains", []))
+    # 父域名展开（v2.4）：[[domains]] × [[parent_domains]] 双写备份；无父域名配置时原样返回
+    domains = _dedup_domains(expand_domains(config))
 
     # 在子线程中启动 WebUI
     webui_thread = threading.Thread(target=start_webui, args=(config,), daemon=True)
@@ -105,6 +106,23 @@ def main() -> None:
     last_full_check_time = 0.0
     # 下次强制全量的时间点（启动首轮即强制）
     force_full_until = 0.0
+    # 证书到期监控：独立计时（v2.3），与 DNS 循环节奏互不影响
+    from app.certs import get_certs_config, get_snapshot, run_check
+    cert_cfg = get_certs_config(config)
+    last_cert_check_time = 0.0  # 0 使首轮循环立即执行一次检查
+    if cert_cfg["enabled"]:
+        log(f"[INFO] 证书到期监控已启用: {len(cert_cfg['targets'])} 个目标，间隔 {cert_cfg['check_interval']} 秒，临期阈值 {cert_cfg['warn_days']} 天")
+    else:
+        log("[INFO] 证书到期监控未启用（config/env.toml [certs].enabled）")
+
+    # 本机直连（local_access，v2.5）：独立计时，与 DNS / 证书循环互不影响
+    from app.local_access import get_local_access_config, apply as apply_local_access
+    la_cfg = get_local_access_config(config)
+    last_local_access_time = 0.0  # 0 使首轮循环立即执行一次 apply
+    if la_cfg["enabled"]:
+        log(f"[INFO] 本机直连（local_access）已启用: {len(la_cfg['services'])} 个站点，间隔 {la_cfg['check_interval']} 秒，forwarded_for={la_cfg['forwarded_for']}")
+    else:
+        log("[INFO] 本机直连（local_access）未启用（config/env.toml [local_access].enabled），仍周期检查以清理残留")
 
     # 启动时立即执行一次全量同步（首轮强制）
     log("[INFO] 启动时执行首次全量同步检查（强制）")
@@ -130,7 +148,8 @@ def main() -> None:
         try:
             # 热加载配置
             config = load_config()
-            domains = _dedup_domains(config.get("domains", []))
+            # 父域名展开（v2.4）：热加载同样走展开层，改 env.toml 即时生效
+            domains = _dedup_domains(expand_domains(config))
             daemon_cfg = config.get("daemon", {})
             full_check_interval = daemon_cfg.get("check_interval", 300)
             fast_check_interval = daemon_cfg.get("fast_check_interval", 10)
@@ -208,6 +227,32 @@ def main() -> None:
                                 action="error", message=str(e))
                         upsert_domain_status(domain_id=domain_id,
                                              record_name=domain_cfg.get("record_name", ""), status="error")
+
+            # ===== 证书到期监控：按 [certs].check_interval 独立周期执行 =====
+            cert_cfg = get_certs_config(config)  # 随主循环一起热加载
+            if cert_cfg["enabled"] and now - last_cert_check_time >= cert_cfg["check_interval"]:
+                last_cert_check_time = now
+                try:
+                    run_check(config)
+                    bad = [r for r in get_snapshot()["results"] if r["status"] != "ok"]
+                    if bad:
+                        log(f"[INFO] 证书检查完成: {len(bad)}/{len(cert_cfg['targets'])} 个目标需要关注（详见上方 [CERT] 告警）")
+                    else:
+                        log(f"[INFO] 证书检查完成: {len(cert_cfg['targets'])} 个目标全部正常")
+                except Exception as e:
+                    # 探测失败不影响 DNS 主流程，下个周期重试
+                    log(f"[ERROR] 证书检查异常（不影响 DDNS 主流程）: {e}")
+
+            # ===== 本机直连（local_access）：按 [local_access].check_interval 独立周期执行 =====
+            # 注意：enabled=false 也要周期调用 apply（负责清理 hosts 区块与 nginx 生成文件）
+            la_cfg = get_local_access_config(config)  # 随主循环一起热加载
+            if now - last_local_access_time >= la_cfg["check_interval"]:
+                last_local_access_time = now
+                try:
+                    apply_local_access(config)
+                except Exception as e:
+                    # 失败不影响 DNS 主流程，下个周期重试
+                    log(f"[LOCAL] 应用异常（不影响 DDNS 主流程）: {e}")
 
             time.sleep(fast_check_interval)
 

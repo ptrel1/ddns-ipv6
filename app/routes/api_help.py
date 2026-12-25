@@ -39,8 +39,8 @@ async def api_help():
                 "method": "POST",
                 "path": "/login",
                 "content_type": "application/x-www-form-urlencoded",
-                "body": "username=admin&password=admin123",
-                "example": "curl -c /tmp/cookies.txt -X POST http://localhost:5080/login -d 'username=admin&password=admin123'",
+                "body": "username=admin&password=$DDNS_PASSWORD",
+                "example": "curl -c /tmp/cookies.txt -X POST http://localhost:5080/login -d 'username=admin&password=$DDNS_PASSWORD'",
                 "note": "登录后所有请求携带 Cookie：curl -b /tmp/cookies.txt"
             }
         },

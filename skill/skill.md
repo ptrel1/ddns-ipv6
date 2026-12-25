@@ -7,7 +7,9 @@
 DDNS IPv6 动态域名解析服务，通过 dnshe.com API 自动更新 AAAA 记录。
 v2.0 新增 FastAPI WebUI 管理界面，支持多域名管理、用户认证、操作日志。
 v2.1 新增双循环检测架构（10s 快速检测 + 300s 全量同步）、HTTPS 端口可配置、DNS 记录在线编辑、API 调用统计可视化。
-v2.2（进行中）新增**阿里云云解析 provider**：原有 dnshe 功能完全不动，通过 `[[domains]].provider` 字段选择 `dnshe` 或 `aliyun` 后端，两套 CRUD 并存。
+v2.2 新增**阿里云云解析 provider**：原有 dnshe 功能完全不动，通过 `[[domains]].provider` 字段选择 `dnshe` 或 `aliyun` 后端，两套 CRUD 并存。
+v2.3（2026-08-27）新增**证书到期监控**：`app/certs.py` 纯标准库 TLS 握手探测（内置最小 DER 解码提取 notAfter，不依赖 acme/openssl/SSH），配置 `[certs].targets`，守护循环独立周期检查；临期/过期/不可达写 `[CERT]` 告警日志（同目标每天至多一条），WebUI 新增「🔒 证书」页与 `GET /api/certs`、`POST /api/certs/check`。
+v2.4（2026-09-07）新增**父域名同步备份（双写）**：`app/core.py` 新增 `expand_domains()` 展开层，`config/env.toml` 新增 `[[parent_domains]]`（`suffix`+`subdomain_id`+`enabled`）。同一组子域名前缀（`[[domains]]`）对每个启用的父域名各建/更新一条记录，实现「多父域名并行同步 + 备份」。daemon 主循环/热加载改走 `expand_domains()`（展开 id 变为 `id@后缀` 区分）；WebUI 域名页新增「🔁 父域名同步备份」说明卡（场景+知识）；新增 `sync_parent_domains.py`（只读 list diff + 受控节奏写入，幂等重跑，--dry-run 预览）用于首次迁移静态记录。⚠️ 关键坑：**dnshe create 的 `name` 必须传相对前缀**（list 返回完整域名，勿混）。
 
 ## 关键路径
 - 项目根目录: `/main/app/github/ddns-ipv6`
@@ -175,7 +177,7 @@ sudo bash deploy.sh
 
 ## 注意事项
 - 配置文件格式为 TOML，多域名使用 `[[domains]]` 数组
-- WebUI 默认用户名/密码: admin/admin123
+- WebUI 登录账号：admin / 🔒 见本地 `skill/secret.md`（2026-08-27 已弃用默认密码 admin123 并轮换为强密码）
 - 修改 supervisor 配置后需 `supervisorctl update`
 - 旧版 `ddns.py` 保留兼容，新版守护进程为 `ddns_daemon.py`
 
@@ -359,7 +361,8 @@ TTL: 600
 ```bash
 # 先登录
 curl -c /tmp/cookies.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -H "注: DDNS_PASSWORD 见本地 skill/secret.md(勿写明文)" \
+  -d "username=admin&password=$DDNS_PASSWORD"
 
 # 创建子域名
 curl -b /tmp/cookies.txt -X POST http://localhost:5080/api/domains/register-subdomain \
@@ -391,7 +394,8 @@ curl -b /tmp/cookies.txt -X POST http://localhost:5080/api/domains \
 ```bash
 # 先登录
 curl -c /tmp/cookies.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -H "注: DDNS_PASSWORD 见本地 skill/secret.md(勿写明文)" \
+  -d "username=admin&password=$DDNS_PASSWORD"
 
 # 读取最新 100 行
 curl -b /tmp/cookies.txt "http://localhost:5080/api/logs/daemon?lines=100&tail=true"
@@ -459,7 +463,66 @@ grep "2026-05-24" /main/log/app/ddns-ipv6.log
   - 强制轮：`force_full_interval = 1800s` 兜底真查远端（防远端记录被外部改/删）
   - 双栈后 32 域名每轮全量必触发 dnshe 60次/分钟限流，优化后非强制轮几乎零 API 调用
 
+## 本机直连 local_access（v2.5，2026-12-25）
+
+**目标**：本机访问自己的域名时直接命中 `127.0.0.1` 上的本机服务，跳过 frp / 中转机 nginx。
+由守护进程自动维护（幂等、可关闭）：`ddns_daemon.py` 主循环按 `[local_access].check_interval`（默认 30s）调 `app/local_access.py:apply(config)`（**enabled=false 也会调**，负责清理）。
+
+### 配置（`config/env.toml`）
+
+```toml
+[local_access]
+enabled = true
+check_interval = 30
+hosts_file = "/etc/hosts"
+nginx_conf = "/etc/nginx/conf.d/ddns-local.conf"
+nginx_reload = true
+forwarded_for = "192.168.31.133"   # ⚠️ 不要用 127.0.0.1（见下）
+
+[[local_access.services]]
+domains = ["dsh.ptrel.cc.cd"]
+upstream = "http://127.0.0.1:3080"
+cert = "/etc/nginx/ssl/mai.crt"
+key = "/etc/nginx/ssl/mai.key"
+# 一组 = 一个 nginx server（同 upstream + 同一张证书的域名放一组）
+```
+
+当前本机 5 组 / 6 域名（dsh1 3080、dsh2 3081、dsh3-go 3082）。
+
+### 它改哪两处（都是托管区块 / 生成文件）
+
+1. `/etc/hosts` 标记区块（**其它行一字不动**）：
+
+```
+# >>> ddns-ipv6 local-hosts >>>
+127.0.0.1 dsh.ptrel.cc.cd dsh.ptrel.de5.net dsh1.ptrel.de5.net dsh2.ptrel.cc.cd dsh2.ptrel.de5.net dsh3.ptrel.de5.net
+# <<< ddns-ipv6 local-hosts <<<
+```
+
+2. `/etc/nginx/conf.d/ddns-local.conf`（整份自动生成，含唯一一处 `map $http_upgrade $connection_upgrade`；443 TLS 反代 + 80 → 301；`client_max_body_size 50m`、`proxy_read/send_timeout 86400s`、`proxy_buffering off`、**不带 http2**）
+
+### 健壮性
+
+- 幂等：内容没变不写盘、不 reload
+- 写 nginx 前备份 `.bak`；`nginx -t` 失败 → **回滚 nginx + 回滚本轮 hosts**、不 reload、`[LOCAL] [ERROR]`
+- 启用前预检 cert/key 存在，缺文件直接报错不落盘
+- `enabled = false` → 删 hosts 区块 + 删生成文件 + reload
+
+### API
+
+- `GET /api/local-access` → 状态（enabled、services、last 快照、hosts_block / nginx_conf_text 预览）
+- `POST /api/local-access/toggle` body `{"enabled": bool}` → `save_config` + 立即 `apply`
+
+### ⚠️ 坑
+
+1. **`forwarded_for` 不能用 127.0.0.1**：`dsh-postapi-bridge` 用 `X-Forwarded-For` 末跳 IP 做登录会话的 IP/24 指纹；本地 nginx 发 127.0.0.1 会让「本地登录」和「公网登录」的会话互相踢。用局域网 IP（当前 `192.168.31.133`）。
+2. **切开关后几十秒才生效**：`/etc/nsswitch.conf` 是 `resolve … files`（systemd-resolved 在前），DNS TTL 60s 内 `getent`/`curl` 可能还看到旧 IP → 等 TTL 或 `resolvectl flush-caches`。
+3. **WebUI 任何保存都会 `save_config()` 整份重写 `env.toml`（丢注释）**：已补 `[certs]`/`[local_access]` 段序列化不会丢段，但注释会没。改配置前先备份 `env.toml`。
+4. `*.ptrel.de5.net` 证书拷自中转机（`/etc/nginx/ssl/ptrel_de5_net_fullchain.crt|.key`，2027-02-15 到期，**不自动续期**）；`[certs]` 目前没监控它俩。
+
 ## ds 说
+- 2026-12-25 (v2.5 本机直连 local_access): 新增 app/local_access.py + app/routes/api_local_access.py；daemon 主循环 30s apply。写 /etc/hosts 标记区块 + /etc/nginx/conf.d/ddns-local.conf（map connection_upgrade + 5 个 443 server），幂等、nginx -t 失败回滚、enabled=false 清理。⚠️点：forwarded_for 必须用 LAN IP（192.168.31.133）不能用 127.0.0.1（postapi 会话 IP 指纹）；nsswitch resolve 在 files 前导致切换后 TTL 内看到旧 IP；save_config() 重写 env.toml 会丢注释（已补 [certs]/[local_access] 序列化防丢段）。
+- 2026-08-27 (v2.3 证书监控): app/certs.py 设计取舍——①用内置 DER 解码而非 ssl._ssl._test_decode_cert（私有 API + 需落临时文件）；②握手不校验链（CERT_NONE），自签服务也纳入监控；③告警按天去重存 _ALERT_DATE_MAP（进程级，重启后首轮会重新告警一次，可接受）；④certs 检查独立计时挂主循环，异常只 log 不抛，绝不影响 DNS 主流程。⑤issuer 字段现返回 None（CERT_NONE 下 getpeercert() 为空 dict，属预期；前端显示 '-'）。首轮实测 14 目标全绿，最紧 78 天(.asia 系+cv)。新增域名上证书后记得在 [certs].targets 补一行。
 - 2026-08-15 (maiapi1 删 AAAA): 用户 Mac 访问 maiapi1.ptrel.cc.cd ERR_CONNECTION_CLOSED（IPv6 直连路径问题，请求未达服务器但 maiapi2 正常）。已删 dnshe AAAA 记录 + ddns `maiapi1-aaaa` 配置，强制走阿里云 IPv4。权威/8.8.8.8 确认无 AAAA。maiapi2 保留双栈。
 - 2026-08-15 (newapi 公告改 cc.cd): new-api → maiapi1.ptrel.cc.cd/v1/、new-api2 → maiapi2.ptrel.cc.cd/v1/（options 表 Notice/ServerAddress/passkey.rp_id）。原因：newapi.ptrel.asia 未备案被拦，改走已通的 cc.cd 地址。
 - 2026-08-15 (maiapi 走 cc.cd): maiapi1/maiapi2.ptrel.cc.cd 接入阿里云 HTTPS（复用 newapi3100/3102 frp TCP 隧道 + cc.cd 通配符证书）。原因：ptrel.asia 未备案被拦。废弃 frp `maiapi2` https 隧道（frps 无 vhostHTTPSPort）。IPv4 走阿里云、IPv6 走直连双栈共存。

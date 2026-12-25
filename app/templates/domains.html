@@ -13,6 +13,42 @@
     </div>
 </div>
 
+<!-- 父域名同步备份说明（v2.4）：场景 + 知识科普，默认折叠 -->
+<details class="mac-card mb-6" style="padding:1rem 1.25rem;">
+    <summary style="cursor:pointer;user-select:none;display:flex;align-items:center;gap:0.5rem;">
+        <span style="font-size:1rem;">🔁</span>
+        <span style="font-size:0.95rem;font-weight:600;color:var(--text-primary);">父域名同步备份（双写）</span>
+        <span class="mac-badge" style="background:rgba(175,82,222,0.12);color:#af52de;font-size:0.72rem;padding:0.1rem 0.5rem;">v2.4 新功能</span>
+        <span style="font-size:0.78rem;color:var(--text-secondary);margin-left:auto;">点击展开说明</span>
+    </summary>
+    <div style="margin-top:1rem;font-size:0.85rem;color:var(--text-secondary);line-height:1.8;">
+        <p style="color:var(--text-primary);font-weight:600;margin-bottom:0.25rem;">这是什么？</p>
+        <p>把 <b>一组子域名前缀</b> 同时维护在 <b>多个父域名</b> 下：每条 [[domains]] 记录会在每个启用的父域名下各建一条同名记录，IP 变化时两边同步更新（双写备份）。当前启用的父域名列表：</p>
+        <div id="parent-domains-info" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin:0.5rem 0;">
+            {% for pd in parent_domains %}
+            <span class="mac-badge" style="background:rgba(0,122,255,0.10);color:{% if pd.enabled %}#007aff{% else %}var(--text-secondary){% endif %};font-size:0.78rem;padding:0.15rem 0.6rem;">
+                {{ pd.suffix }} · ID {{ pd.subdomain_id }} · {{ '✅ 同步中' if pd.enabled else '⏸ 已停用' }}
+            </span>
+            {% endfor %}
+        </div>
+        <p style="color:var(--text-primary);font-weight:600;margin-bottom:0.25rem;">使用场景</p>
+        <ul style="list-style:disc;padding-left:1.4rem;">
+            <li>旧父域名被运营商封禁/污染（解析仍在），保留作备份；新父域名同步一份，随时可切。</li>
+            <li>父域名到期/服务商变动前的迁移过渡期：双写保证新旧域名解析始终一致，切换零停机。</li>
+            <li>多入口容灾：一个父域名出问题，另一个立即可用。</li>
+        </ul>
+        <p style="color:var(--text-primary);font-weight:600;margin-bottom:0.25rem;">相关知识</p>
+        <ul style="list-style:disc;padding-left:1.4rem;">
+            <li><b>父域名 vs 子域名</b>：父域名是你在 dnshe 注册的"主体"，子域名前缀挂在其下。换父域名 = 所有子域名集体搬家，所以前缀只需配置一份，运行时按父域名展开。</li>
+            <li><b>subdomain_id</b>：dnshe 内部用数字 ID 标识每个父域名，记录操作都带此 ID。不同父域名 ID 不同，日志/状态里用 <code style="font-family:'SF Mono',monospace;">记录id@后缀</code> 区分。</li>
+            <li><b>退役旧域名</b>：只需把对应 [[parent_domains]] 的 <code style="font-family:'SF Mono',monospace;">enabled = false</code>，配置保留可随时回滚。</li>
+            <li><b>⚠️ 通配符证书不随域名迁移</b>：<code style="font-family:'SF Mono',monospace;">*.旧域名</code> 证书对新域名无效，需用 acme.sh 为 <code style="font-family:'SF Mono',monospace;">*.新域名</code> 重新签发并更新 nginx 引用。</li>
+            <li><b>⚠️ dnshe 写限流</b>：账号级 429 限流，首次批量迁移请用 <code style="font-family:'SF Mono',monospace;">venv/bin/python3 sync_parent_domains.py --dry-run</code>（受控节奏 + 幂等重跑），日常双写由守护进程自动完成。</li>
+            <li><b>下游引用</b>：nginx vhost、frp、各服务的域名引用不会自动跟随迁移，切换时需逐一替换。</li>
+        </ul>
+    </div>
+</details>
+
 <!-- API 调用统计折线图 -->
 <div class="mac-card mb-6">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">

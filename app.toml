@@ -1,0 +1,14 @@
+name = "ddns-ipv6"
+version = "v1.0.0"
+lang = "python"
+repo = "git@github.com:1021143806/ddns-ipv6.git"
+deploy_type = "python-git"
+supervisor_service = "psup-ddns-ipv6"
+
+[python_git]
+  manifest_file = "file_manifest.json"
+
+[deploy]
+  command = "/main/app/github/ddns-ipv6/venv/bin/python ddns.py"
+  user = ""
+  log_file = ""

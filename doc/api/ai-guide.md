@@ -18,7 +18,7 @@
 
 ```bash
 curl -c /tmp/cookies.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -d "username=admin&password=$DDNS_PASSWORD"
 ```
 
 ### 步骤 1：查域名列表（确认目标域名归属哪个 provider）
@@ -106,7 +106,7 @@ def which_provider(record_name: str) -> str:
 
 ```bash
 # 1. 登录
-curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=admin123"
+curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=$DDNS_PASSWORD"
 # 2. 创建子域名（若 dnshe 面板还没建）
 curl -b /tmp/c.txt -X POST http://localhost:5080/api/domains/register-subdomain \
   -H "Content-Type: application/json" \
@@ -123,7 +123,7 @@ curl -b /tmp/c.txt -X POST http://localhost:5080/api/domains/newsvc/check
 
 ```bash
 # 1. 登录
-curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=admin123"
+curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=$DDNS_PASSWORD"
 # 2. 创建记录（阿里云"创建子域名"= 直接建 AAAA 记录）
 curl -b /tmp/c.txt -X POST http://localhost:5080/api/domains/register-subdomain \
   -H "Content-Type: application/json" \
@@ -140,7 +140,7 @@ dig @ns1.alidns.com newsvc.ptrel.asia AAAA
 ### 场景 C：查询域名状态
 
 ```bash
-curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=admin123"
+curl -c /tmp/c.txt -X POST http://localhost:5080/login -d "username=admin&password=$DDNS_PASSWORD"
 curl -b /tmp/c.txt http://localhost:5080/api/status
 curl -b /tmp/c.txt http://localhost:5080/api/domains
 ```

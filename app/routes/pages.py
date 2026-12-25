@@ -177,6 +177,8 @@ async def domains_page(request: Request):
         "request": request,
         "user": ctx["user"],
         "domains": domain_list,
+        # 父域名同步备份（v2.4）：传给页面说明卡片展示当前启用的父域名
+        "parent_domains": config.get("parent_domains", []),
     })
 
 
@@ -242,3 +244,12 @@ async def api_docs_page(request: Request):
         "user": ctx["user"],
         "content": html_content,
     })
+
+
+@router.get("/certs")
+async def certs_page(request: Request):
+    """证书到期监控页"""
+    ctx = _auth_context(request)
+    if not ctx["user"]:
+        return RedirectResponse("/login", status_code=302)
+    return templates.TemplateResponse(request, "certs.html", {"request": request, **ctx})

@@ -8,12 +8,15 @@ from app.routes.pages import router as pages_router
 from app.routes.api_domains import router as api_domains_router
 from app.routes.api_logs import router as api_logs_router
 from app.routes.api_help import router as api_help_router
+from app.routes.api_certs import router as api_certs_router
+from app.routes.api_guide import router as api_guide_router
+from app.routes.api_local_access import router as api_local_access_router
 import os
 
 # 项目根目录
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-app = FastAPI(title="DDNS IPv6 WebUI", version="1.0.0")
+app = FastAPI(title="DDNS IPv6 WebUI", version="1.1.0")  # v1.1.0: 父域名同步备份（双写）
 
 # 加载初始配置（失败则退出，不允许无配置运行）
 try:
@@ -35,6 +38,9 @@ app.include_router(pages_router)
 app.include_router(api_domains_router)
 app.include_router(api_logs_router)
 app.include_router(api_help_router)
+app.include_router(api_certs_router)
+app.include_router(api_guide_router)
+app.include_router(api_local_access_router)
 
 
 @app.on_event("startup")

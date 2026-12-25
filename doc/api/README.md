@@ -17,7 +17,8 @@
 
 ```bash
 curl -c /tmp/cookies.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -H "注: DDNS_PASSWORD 见本地 skill/secret.md(勿写明文)" \
+  -d "username=admin&password=$DDNS_PASSWORD"
 ```
 
 **响应**: `302 Found`（重定向到 `/dashboard`），Cookie 自动保存到 `/tmp/cookies.txt`
@@ -423,7 +424,8 @@ curl -b /tmp/cookies.txt "http://localhost:5080/api/logs/daemon?lines=200&tail=t
 #!/bin/bash
 # 1. 登录
 curl -c /tmp/ddns.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -H "注: DDNS_PASSWORD 见本地 skill/secret.md(勿写明文)" \
+  -d "username=admin&password=$DDNS_PASSWORD"
 
 # 2. 查看状态
 curl -b /tmp/ddns.txt http://localhost:5080/api/status
@@ -458,7 +460,8 @@ curl -b /tmp/ddns.txt "http://localhost:5080/api/logs?domain_id=myapp&limit=10"
 #!/bin/bash
 # 1. 登录
 curl -c /tmp/ddns.txt -X POST http://localhost:5080/login \
-  -d "username=admin&password=admin123"
+  -H "注: DDNS_PASSWORD 见本地 skill/secret.md(勿写明文)" \
+  -d "username=admin&password=$DDNS_PASSWORD"
 
 # 2. 创建阿里云子域名（= 添加 AAAA 记录到 ptrel.asia）
 curl -b /tmp/ddns.txt -X POST http://localhost:5080/api/domains/register-subdomain \

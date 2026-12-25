@@ -164,7 +164,7 @@ supervisorctl status ddns-ipv6 ddns-ipv6-webui
 
 # 4. 访问 WebUI
 # http://<服务器IP>:5080
-# 默认用户名: admin  密码: admin123
+# 登录账号见本地 skill/secret.md（勿在文档写明文密码）
 
 # 5. 查看日志
 tail -f /main/log/app/ddns-ipv6.log        # 守护进程日志
@@ -182,7 +182,7 @@ tail -f /main/log/app/ddns-ipv6-webui.log  # WebUI 日志
 | `host` | 监听地址 | `0.0.0.0` |
 | `port` | 监听端口 | `5080` |
 | `username` | 登录用户名 | `admin` |
-| `password` | 登录密码 | `admin123` |
+| `password` | 登录密码 | （自设强密码，见本地 skill/secret.md） |
 | `secret_key` | Session 签名密钥 | - |
 | `https_port` | HTTPS 端口（影响域名链接和 Nginx 配置） | `443` |
 
