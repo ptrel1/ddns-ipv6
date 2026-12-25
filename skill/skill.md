@@ -528,7 +528,9 @@ domains = ["git.ptrel.cc.cd", "ddns.ptrel.cc.cd", "maiapi1.ptrel.cc.cd", "1panel
   - `ddns-webui.conf` → `ddns_ptrel_cc_cd_fullchain.crt`（LE，2027-01-24）
   - `maiapi.conf` / `maiapi.ptrel.cc.cd.conf` / `maiapi1` / `maiapi2` → `maiapi_multi_cc_cd_fullchain.crt`（LE，2027-01-18，SAN 含 cem/maiapi/maiapi1/maiapi2/postsup）
   - `git.ptrel.cc.cd.conf` → `git_ptrel_cc_cd_fullchain.crt`（LE，2027-02-15）＋反代改 `https://127.0.0.1:3103` + `proxy_ssl_verify off`（gitea 自身 PROTOCOL=https，用 http 反代会 400）
-  - 其余 7 个（1panel/ant/api/maistudy/mcphub/mcphub1/sup）→ `mai.crt`（自签，SAN `*.ptrel.cc.cd`；**全局无有效证书，之前经中转机也是错的证书**）
+  - 其余 7 个（1panel/ant/api/maistudy/mcphub/mcphub1/sup）→ 用 **`ptrel_multi_cc_cd_fullchain.crt`**（2026-12-25 在中转机 acme.sh 用 `--dns dnshe` 一次签的 7 域名 SAN 证书，LE，2027-03-25；`--install-cert` 落到中转机同名路径，本机是拷贝副本）
+    - ⚠️ 这些站点多数 **listen 4443**（不是 443）；`api.ptrel.cc.cd` 的 server 块在 `maiapi.conf` 里（不在独立文件）
+    - ⚠️ `maistudy.ptrel.cc.cd` 反代 127.0.0.1:8700，而 mai_study_code_agent 原来 `port=0` 随机 → 已把 `plugins/mai_study_code/agent_config.toml` 顶层 `port = 8700` 固定
   - `[local_access.services]` 里 `dsh.ptrel.cc.cd` / `dsh2.ptrel.cc.cd` → `dsh_ptrel_cc_cd_fullchain.crt` / `dsh2_ptrel_cc_cd_fullchain.crt`（LE，2027-01-18 / 2027-03-25）
   - 上述 LE 证书都从 中转机 `/etc/nginx/ssl/` 拷到本机（acme 续期在 中转机，**本机副本不会自动更新**）
 - ⚠️ `/etc/hosts` 原有手工条目 `47.98.244.173 git.ptrel.cc.cd` 会先命中（文件顺序在前）→ 已删（备份 `/etc/hosts.bak-20261225-gitline`）
