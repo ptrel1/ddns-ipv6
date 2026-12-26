@@ -542,6 +542,20 @@ lan_ip = ""                                       # 空 = 每轮自动探测主�
 - ⚠️ dnsmasq 发 SIGHUP 才重读 addn-hosts；`lan_ip` 自动探测见 `detect_lan_ip()`（`ip -4 -o addr show scope global`，跳过 lo/docker/br-/veth）
 - ⚠️ 本机有两个 IPv4（`.133` 主 + `.134` 副，DHCP 续约遗留）时探测取第一个 `.133`
 
+### 内网 A 记录：7 个域名改 hosts 到 LAN IP（v2.5.3，2026-12-26）
+
+**背景**：同 Wi-Fi 设备用路由器 DNS，拿到公网记录 —— 这 7 个域名 `A=101.71.37.x`（家 WAN IP，外部不通）+ `AAAA=240e:390:3cd:f3c0:…`（12-20 后失效的旧 IPv6）→ 手机优先走 IPv6 直接挂掉。
+**做法**（dnshe，subdomain_id=404037）：
+1. 删除 7 个域名的所有旧 `A`（101.71.37.48/144/176/192 四条重复，历史遗留）+ `AAAA` → 共 35 条
+2. 新建 `A 192.168.31.133`（TTL 60）
+3. `config/env.toml` 里对应 **14 条 `[[domains]]`**（`1panel`/`1panel-a`、`ant`/`ant-a`、`api`/`api-a`、`maistudy`/`maistudy-a`、`mcphub`/`mcphub-a`、`mcphub1`/`mcphub1-a`、`sup`/`sup-a`）设 `enabled = false`，防守护进程改回公网 IP
+- 域名：`1panel / ant / api / maistudy / mcphub / mcphub1 / sup`（`.ptrel.cc.cd`）
+- 验证：`dig @192.168.31.1 <d>.ptrel.cc.cd` → 192.168.31.133（AAAA 空）；`curl --resolve <d>:4443:192.168.31.133 https://<d>:4443/` → 200/303（证书可信）
+- ⚠️ 端口：1panel/ant/maistudy/sup **仅 4443**；api/mcphub/mcphub1 还有 443
+- ⚠️ 外网：这 7 个本来就不通（无 443 出口 + 无 IPv6），所以没损失；`*.ptrel.de5.net` 变体未改（本机 nginx 也无对应 server 块）
+- ⚠️ 以后若恢复 IPv6 想走公网：把这 14 条 `[[domains]]` 重新 `enabled = true` 并删掉那条 `192.168.31.133` 的 A 记录
+- ⚠️ 批量改 DNS 前**先停 `ddns-ipv6`**（dnshe 限速 ~60 次/分钟，守护进程会抢配额刷 429）；改完再启；API 偶发 TLS 握手超时（重试即可）
+
 ### 证书（2026-12-25 处理）
 
 - 本机这 12 个站点的 `ssl_certificate` 原指向 `/etc/nginx/ssl/ptrel_fullchain.crt` —— **2026-11-19 已过期**、SAN 只有 5 个名字 → 已重新分配：
@@ -577,6 +591,7 @@ lan_ip = ""                                       # 空 = 每轮自动探测主�
 4. `*.ptrel.de5.net` 证书拷自中转机（`/etc/nginx/ssl/ptrel_de5_net_fullchain.crt|.key`，2027-02-15 到期，**不自动续期**）；`[certs]` 目前没监控它俩。
 
 ## ds 说
+- 2026-12-26 (v2.5.3 DNS 改内网): 同 Wi-Fi 访问不了 7 个域名 → dnshe 删 A(4条重复)+AAAA 改 A=192.168.31.133；env.toml 14 条 [[domains]] enabled=false 防改回。路由器 IPv6 排查结论：小米 RD15 WAN=DHCP 却配 pppoev6→改 native/pi_relay/dhcpv6 都 up:false（上游 ZTE 光猫不下发），现停在 native；hosts 内网 DNS 方案（v2.5.2）仍在，不冲突。
 - 2026-12-26 (v2.5.2 内网 DNS): 新增 [local_access].lan_dns_hosts/lan_dns_pidfile/lan_ip；守护进程写 /etc/dnsmasq.d/ddns-lan.hosts（18 域名 → 本机 LAN IP），supervisor 程序 dnsmasq-lan（dnsmasq interface=enp3s0+bind-dynamic+except-interface=lo，no-hosts，上游 223.5.5.5/119.29.29.29/192.168.31.1）。同 Wi-Fi 设备把 DNS 设为 192.168.31.133 即走内网直连（443/4443 端口不变）。
 - 2026-12-25 (v2.5.1 hosts_only + 证书): 新增 [[local_access.hosts_only]]（本机已有 nginx 站点的域名只写 hosts→127.0.0.1，不生成 server 防 server_name 冲突）；把 12 个站点的过期证书 ptrel_fullchain.crt(2026-11-19) 换成 LE（ddns/maiapi* 多域名/git）或 mai.crt 自签；git 反代改 https+proxy_ssl_verify off；删 hosts 里旧的 47.98.244.173 git.ptrel.cc.cd 手工行；nginx 要 reload。
 - 2026-12-25 (v2.5 本机直连 local_access): 新增 app/local_access.py + app/routes/api_local_access.py；daemon 主循环 30s apply。写 /etc/hosts 标记区块 + /etc/nginx/conf.d/ddns-local.conf（map connection_upgrade + 5 个 443 server），幂等、nginx -t 失败回滚、enabled=false 清理。⚠️点：forwarded_for 必须用 LAN IP（192.168.31.133）不能用 127.0.0.1（postapi 会话 IP 指纹）；nsswitch resolve 在 files 前导致切换后 TTL 内看到旧 IP；save_config() 重写 env.toml 会丢注释（已补 [certs]/[local_access] 序列化防丢段）。
