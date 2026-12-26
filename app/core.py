@@ -133,6 +133,11 @@ def save_config(config: dict) -> None:
         lines.append(f'nginx_conf = "{_escape_toml_string(str(la.get("nginx_conf", "/etc/nginx/conf.d/ddns-local.conf")))}"')
         lines.append(f"nginx_reload = {str(bool(la.get('nginx_reload', True))).lower()}")
         lines.append(f'forwarded_for = "{_escape_toml_string(str(la.get("forwarded_for", "127.0.0.1")))}"')
+        # 内网 DNS（v2.5.2）：dnsmasq addn-hosts 文件路径（空 = 关闭）
+        lan_dns_hosts = la.get("lan_dns_hosts", "")
+        lines.append(f'lan_dns_hosts = "{_escape_toml_string(str(lan_dns_hosts))}"')
+        lines.append(f'lan_dns_pidfile = "{_escape_toml_string(str(la.get("lan_dns_pidfile", "/run/dnsmasq-lan.pid")))}"')
+        lines.append(f'lan_ip = "{_escape_toml_string(str(la.get("lan_ip", "")))}"')
         for s in la.get("services", []) or []:
             doms = ", ".join(f'"{_escape_toml_string(str(d))}"' for d in (s.get("domains", []) or []))
             lines.append("\n[[local_access.services]]")

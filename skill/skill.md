@@ -522,6 +522,26 @@ domains = ["git.ptrel.cc.cd", "ddns.ptrel.cc.cd", "maiapi1.ptrel.cc.cd", "1panel
 - 只剩 hosts_only（没有任何 services）时 apply 会删除旧的 `ddns-local.conf`（不写只有 map 的空文件）
 - 当前 12 个：1panel / ant / api / ddns / git / maiapi / maiapi1 / maiapi2 / maistudy / mcphub / mcphub1 / sup（均 `.ptrel.cc.cd`）
 
+### 内网 DNS（v2.5.2）：同 Wi-Fi 设备也走内网直连
+
+`/etc/hosts` 只改本机 → 同 Wi-Fi 的其他设备（手机/电脑）仍按公网 DNS 解析（A→WAN IP / 中转机，AAAA→已失效旧 IPv6）→ 多半打不开。
+`[local_access].lan_dns_hosts` 让守护进程额外维护一份 **dnsmasq 的 addn-hosts 文件**，把 18 个域名解析到**本机 LAN IP**（不是 127.0.0.1）：
+
+```toml
+[local_access]
+lan_dns_hosts = "/etc/dnsmasq.d/ddns-lan.hosts"   # 空 = 关闭内网 DNS
+lan_dns_pidfile = "/run/dnsmasq-lan.pid"          # 改完内容后给 dnsmasq 发 SIGHUP
+lan_ip = ""                                       # 空 = 每轮自动探测主网卡 IPv4（DHCP 换址自动跟随）
+```
+
+- 生成内容：头注释 + 一行 `<LAN IP> <18 个域名>`；内容不变不写盘
+- dnsmasq 实例由 supervisor 程序 **`dnsmasq-lan`** 跑（配置 `/etc/dnsmasq.d/ddns-lan.conf`，仓库副本 `lan-dns.dnsmasq.conf` + `lan-dns.supervisor.conf`）：
+  `interface=enp3s0` + `except-interface=lo` + `bind-dynamic`（只绑 LAN 网卡，**不碰** systemd-resolved 的 127.0.0.53/54），`no-resolv` + 上游 `223.5.5.5 / 119.29.29.29 / 192.168.31.1`，`addn-hosts=/etc/dnsmasq.d/ddns-lan.hosts`，`no-hosts`（否则会读 /etc/hosts 里的 127.0.0.1）
+- 设备侧：把 Wi-Fi 的 **DNS 手动设为 `<本机 LAN IP>`**（如 192.168.31.133）；其它域名照常转发上游
+- 端口不变：7 个站点仍是 **4443**（`https://1panel.ptrel.cc.cd:4443`），其余 443
+- ⚠️ dnsmasq 发 SIGHUP 才重读 addn-hosts；`lan_ip` 自动探测见 `detect_lan_ip()`（`ip -4 -o addr show scope global`，跳过 lo/docker/br-/veth）
+- ⚠️ 本机有两个 IPv4（`.133` 主 + `.134` 副，DHCP 续约遗留）时探测取第一个 `.133`
+
 ### 证书（2026-12-25 处理）
 
 - 本机这 12 个站点的 `ssl_certificate` 原指向 `/etc/nginx/ssl/ptrel_fullchain.crt` —— **2026-11-19 已过期**、SAN 只有 5 个名字 → 已重新分配：
@@ -557,6 +577,7 @@ domains = ["git.ptrel.cc.cd", "ddns.ptrel.cc.cd", "maiapi1.ptrel.cc.cd", "1panel
 4. `*.ptrel.de5.net` 证书拷自中转机（`/etc/nginx/ssl/ptrel_de5_net_fullchain.crt|.key`，2027-02-15 到期，**不自动续期**）；`[certs]` 目前没监控它俩。
 
 ## ds 说
+- 2026-12-26 (v2.5.2 内网 DNS): 新增 [local_access].lan_dns_hosts/lan_dns_pidfile/lan_ip；守护进程写 /etc/dnsmasq.d/ddns-lan.hosts（18 域名 → 本机 LAN IP），supervisor 程序 dnsmasq-lan（dnsmasq interface=enp3s0+bind-dynamic+except-interface=lo，no-hosts，上游 223.5.5.5/119.29.29.29/192.168.31.1）。同 Wi-Fi 设备把 DNS 设为 192.168.31.133 即走内网直连（443/4443 端口不变）。
 - 2026-12-25 (v2.5.1 hosts_only + 证书): 新增 [[local_access.hosts_only]]（本机已有 nginx 站点的域名只写 hosts→127.0.0.1，不生成 server 防 server_name 冲突）；把 12 个站点的过期证书 ptrel_fullchain.crt(2026-11-19) 换成 LE（ddns/maiapi* 多域名/git）或 mai.crt 自签；git 反代改 https+proxy_ssl_verify off；删 hosts 里旧的 47.98.244.173 git.ptrel.cc.cd 手工行；nginx 要 reload。
 - 2026-12-25 (v2.5 本机直连 local_access): 新增 app/local_access.py + app/routes/api_local_access.py；daemon 主循环 30s apply。写 /etc/hosts 标记区块 + /etc/nginx/conf.d/ddns-local.conf（map connection_upgrade + 5 个 443 server），幂等、nginx -t 失败回滚、enabled=false 清理。⚠️点：forwarded_for 必须用 LAN IP（192.168.31.133）不能用 127.0.0.1（postapi 会话 IP 指纹）；nsswitch resolve 在 files 前导致切换后 TTL 内看到旧 IP；save_config() 重写 env.toml 会丢注释（已补 [certs]/[local_access] 序列化防丢段）。
 - 2026-08-27 (v2.3 证书监控): app/certs.py 设计取舍——①用内置 DER 解码而非 ssl._ssl._test_decode_cert（私有 API + 需落临时文件）；②握手不校验链（CERT_NONE），自签服务也纳入监控；③告警按天去重存 _ALERT_DATE_MAP（进程级，重启后首轮会重新告警一次，可接受）；④certs 检查独立计时挂主循环，异常只 log 不抛，绝不影响 DNS 主流程。⑤issuer 字段现返回 None（CERT_NONE 下 getpeercert() 为空 dict，属预期；前端显示 '-'）。首轮实测 14 目标全绿，最紧 78 天(.asia 系+cv)。新增域名上证书后记得在 [certs].targets 补一行。

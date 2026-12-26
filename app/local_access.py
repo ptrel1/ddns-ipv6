@@ -123,6 +123,12 @@ def get_local_access_config(config: dict) -> dict:
         "nginx_conf": str(cfg.get("nginx_conf") or "/etc/nginx/conf.d/ddns-local.conf"),
         "nginx_reload": bool(cfg.get("nginx_reload", True)),
         "forwarded_for": str(cfg.get("forwarded_for") or "127.0.0.1").strip() or "127.0.0.1",
+        # 内网 DNS（v2.5.2）：把 domains 写成 dnsmasq 的 addn-hosts 文件（指向本机 LAN IP），
+        # 供同局域网设备把域名直接解析到本机；lan_dns_hosts 为空 = 关闭该功能。
+        # lan_ip 为空字符串 = 每轮自动探测本机主网卡 IPv4（DHCP 换地址也能跟上）。
+        "lan_dns_hosts": str(cfg.get("lan_dns_hosts") or "").strip(),
+        "lan_dns_pidfile": str(cfg.get("lan_dns_pidfile") or "/run/dnsmasq-lan.pid").strip(),
+        "lan_ip": str(cfg.get("lan_ip") or "").strip(),
         "services": services,
         "hosts_only": hosts_only,
     }
@@ -211,6 +217,56 @@ def render_nginx(conf: dict, services: list) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+LAN_DNS_HEADER = "# 由 ddns-ipv6 自动生成（[local_access].lan_dns_hosts），请勿手改；改动会被覆盖。"
+
+
+def detect_lan_ip() -> str | None:
+    """探测本机主网卡 IPv4（自动模式用）。
+
+    取 `ip -4 -o addr show scope global` 里第一个非虚拟接口（跳过 lo/docker/br-/veth 等）的地址。
+    探测失败返回 None（此时本轮不改 lan_dns 文件，并在日志告警）。
+    """
+    try:
+        res = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"],
+                             capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    for line in (res.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        iface, addr = parts[1], parts[3].split("/")[0]
+        if iface == "lo" or iface.startswith(("docker", "br-", "veth", "virbr", "wg", "tun")):
+            continue
+        if addr and not addr.startswith("127."):
+            return addr
+    return None
+
+
+def render_lan_dns_hosts(domains: list, lan_ip: str) -> str:
+    """渲染 dnsmasq addn-hosts 文件（一行 = LAN IP + 全部域名）。"""
+    uniq = []
+    for d in domains or []:
+        d = str(d).strip()
+        if d and d not in uniq:
+            uniq.append(d)
+    if not uniq or not lan_ip:
+        return ""
+    return "\n".join([LAN_DNS_HEADER, f"{lan_ip} " + " ".join(uniq), ""])
+
+
+def _signal_dnsmasq(pidfile: str) -> bool:
+    """给 dnsmasq 发 SIGHUP 重读 hosts（pid 文件不存在/进程不在 → 返回 False，不抛异常）。"""
+    import signal as _signal
+    try:
+        with open(pidfile, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        os.kill(pid, _signal.SIGHUP)
+        return True
+    except Exception:
+        return False
 
 
 # ============================================================
@@ -351,6 +407,9 @@ def apply(config: dict) -> dict:
         "domains": domains,
         "services": services,
         "hosts_only": hosts_only,
+        "lan_dns_hosts": conf["lan_dns_hosts"],
+        "lan_dns_changed": False,
+        "lan_ip": None,
     }
 
     try:
@@ -439,6 +498,43 @@ def apply(config: dict) -> dict:
                 status["error"] = f"删除 nginx 配置失败: {nginx_conf}: {e}"
                 action = None
 
+        # ---------- 2.5 内网 DNS（dnsmasq addn-hosts）：LAN 设备把域名解析到本机 ----------
+        lan_dns_hosts = conf["lan_dns_hosts"]
+        if lan_dns_hosts:
+            if enabled:
+                lan_ip = conf["lan_ip"] or detect_lan_ip()
+                status["lan_ip"] = lan_ip
+                if not lan_ip:
+                    prev_error = status["error"]
+                    status["error"] = "无法探测本机 LAN IP（lan_dns 本轮跳过）"
+                    if prev_error:
+                        status["error"] = f"{prev_error}；{status['error']}"
+                else:
+                    desired_lan = render_lan_dns_hosts(domains, lan_ip)
+                    cur_lan = _read_text(lan_dns_hosts)
+                    if cur_lan != desired_lan:
+                        try:
+                            _atomic_write(lan_dns_hosts, desired_lan, mode=0o644)
+                            status["lan_dns_changed"] = True
+                            _signal_dnsmasq(conf["lan_dns_pidfile"])
+                        except Exception as e:
+                            prev_error = status["error"]
+                            status["error"] = f"写内网 DNS hosts 失败: {lan_dns_hosts}: {e}"
+                            if prev_error:
+                                status["error"] = f"{prev_error}；{status['error']}"
+            else:
+                # 关闭时清掉生成文件（dnsmasq 若还在跑，重载后这些域名交回上游解析）
+                if os.path.isfile(lan_dns_hosts):
+                    try:
+                        os.unlink(lan_dns_hosts)
+                        status["lan_dns_changed"] = True
+                        _signal_dnsmasq(conf["lan_dns_pidfile"])
+                    except Exception as e:
+                        prev_error = status["error"]
+                        status["error"] = f"删除内网 DNS hosts 失败: {lan_dns_hosts}: {e}"
+                        if prev_error:
+                            status["error"] = f"{prev_error}；{status['error']}"
+
         # ---------- 3. 语法检查 / 回滚 / reload ----------
         if action is not None and status["nginx_changed"]:
             try:
@@ -515,6 +611,7 @@ def apply(config: dict) -> dict:
         len(services),
         status["hosts_changed"],
         status["nginx_changed"],
+        status["lan_dns_changed"],
         status["rolled_back"],
         status["reloaded"],
         status["error"],
@@ -523,16 +620,18 @@ def apply(config: dict) -> dict:
         _LAST_SUMMARY_KEY = key
         if status["error"]:
             log(f"[LOCAL] [ERROR] {status['error']}")
-        elif status["hosts_changed"] or status["nginx_changed"] or status["reloaded"]:
+        elif status["hosts_changed"] or status["nginx_changed"] or status["lan_dns_changed"] or status["reloaded"]:
             log(
                 f"[LOCAL] 应用完成: enabled={enabled}, 域名={len(domains)}, "
                 f"hosts_changed={status['hosts_changed']}, nginx_changed={status['nginx_changed']}, "
-                f"reloaded={status['reloaded']}"
+                f"lan_dns_changed={status['lan_dns_changed']}, reloaded={status['reloaded']}"
             )
         elif enabled:
+            extra = (f"，内网 DNS {status['lan_dns_hosts']}（LAN IP {status['lan_ip']}）"
+                     if status["lan_dns_hosts"] else "")
             log(
                 f"[LOCAL] 状态正常（已启用）: {len(domains)} 个域名直连 127.0.0.1，"
-                f"{len(services)} 个本地 nginx 站点，{len(hosts_only)} 组 hosts_only，无变化"
+                f"{len(services)} 个本地 nginx 站点，{len(hosts_only)} 组 hosts_only{extra}，无变化"
             )
         else:
             log("[LOCAL] 状态正常（已关闭）: 未托管 hosts 区块与 nginx 生成文件")
